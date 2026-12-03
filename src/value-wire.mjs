@@ -243,7 +243,7 @@ function wireInvalidValue(){throw Error('invalid value for wire schema');}
 // Capture has the canonical logical meaning of decode(encode(value)), without
 // allocating wire bytes. A separate plan leaves validation/decoder hot shapes
 // unchanged and never retains host input containers between calls.
-function wireCapturePlan(root,checked=true){
+function wireCapturePlan(root,checked=true,exactJSON=false){
  const seen=new WeakMap();
  const build=source=>{
   if(seen.has(source))return seen.get(source);
@@ -251,8 +251,32 @@ function wireCapturePlan(root,checked=true){
   if(source.fields)p.fields=source.fields.map(f=>({name:f.name,plan:build(f.plan)}));
   if(source.element)p.element=build(source.element);
   if(source.ok){p.ok=build(source.ok);p.error=build(source.error);}
-  p.capture=checked?wireCaptureOperation(p):wireCopyOperation(p);return p;
+  p.capture=checked?(exactJSON?wireExactJsonCaptureOperation(p):wireCaptureOperation(p)):wireCopyOperation(p);return p;
  };return build(root);
+}
+// Integer-preserving JSON parsers materialize integer tokens as BigInt. Apply
+// the descriptor's scalar meaning before the ordinary bounded capture. Finite
+// floats use public numeric carriers; exceptional payloads retain explicit bits.
+// This is an explicit transport boundary; normal capture retains its strict API.
+function wireExactJsonCaptureOperation(p){
+ const capture=wireCaptureOperation(p);
+ if(p.kind==='u32'||p.kind==='i32'){
+  const min=p.kind==='u32'?0n:-2147483648n,max=p.kind==='u32'?4294967295n:2147483647n;
+  return(v,r,d)=>{if(typeof v==='bigint'){if(v<min||v>max)wireInvalidValue();v=Number(v);}return capture(v,r,d);};
+ }
+ if(p.kind==='f32')return(v,r,d)=>{
+  if(typeof v==='bigint')v=Number(v);
+  else if(wireTagged(v,'F32Bits')&&typeof v.F32Bits==='bigint'){
+   const bits=v.F32Bits;if(bits<0n||bits>4294967295n)wireInvalidValue();v={F32Bits:Number(bits)};
+  }
+  const out=capture(v,r,d);wireFloat.setUint32(0,out.F32Bits,true);
+  const number=wireFloat.getFloat32(0,true);return Number.isFinite(number)?number:out;
+ };
+ if(p.kind==='f64')return(v,r,d)=>{
+  const out=capture(typeof v==='bigint'?Number(v):v,r,d);wireDouble.setBigUint64(0,BigInt(out.F64Bits),true);
+  const number=wireDouble.getFloat64(0,true);return Number.isFinite(number)?number:out;
+ };
+ return capture;
 }
 function wireCaptureOperation(p){
  const t=p.type;let copy;
@@ -502,6 +526,7 @@ export class ValueCodec{
  #decodeBound=0;
  #scanPlan=null;
  #capturePlan=null;
+ #exactJsonCapturePlan=null;
  #copyPlan=null;
  get descriptor(){return this.#descriptor;}
  constructor(descriptor){
@@ -516,6 +541,7 @@ export class ValueCodec{
  resolve(t){for(let i=0;i<64;i++){if(t.kind!=='ref')return t;t=this.descriptor.named[t.name];if(!t)throw Error('wire reference');}throw Error('wire reference cycle');}
  validateValue(value,options=wireDefaultOptions){wireCheckValue(this.#valuePlan,value,wireLimits(options));return true;}
  capture(value,options=wireDefaultOptions){const limits=wireLimits(options);this.#capturePlan??=wireCapturePlan(this.#valuePlan);return this.#capturePlan.capture(value,new WireCaptureCursor(limits),0);}
+ captureExactJSON(value,options=wireDefaultOptions){const limits=wireLimits(options);this.#exactJsonCapturePlan??=wireCapturePlan(this.#valuePlan,true,true);return this.#exactJsonCapturePlan.capture(value,new WireCaptureCursor(limits),0);}
  copy(value,options=wireDefaultOptions){const limits=wireLimits(options);this.#copyPlan??=wireCapturePlan(this.#valuePlan,false);return this.#copyPlan.capture(value,new WireCaptureCursor(limits),0);}
  compact(){return this.#compactCodec??=new CompactValueCodec(this);}
  encode(value,options=wireDefaultOptions){

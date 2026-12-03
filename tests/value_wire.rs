@@ -6,6 +6,29 @@ use serde_json::json;
 use std::collections::BTreeMap;
 
 #[test]
+fn javascript_exact_json_capture_matches_rust_wire_and_keeps_strict_capture(){
+    let schema=Schema::new(json!({"kind":"record","name":"Packet","fields":[
+        {"name":"small","type":{"kind":"u32"}}, {"name":"signed","type":{"kind":"i32"}},
+        {"name":"wide","type":{"kind":"u64"}}, {"name":"integer","type":{"kind":"int"}},
+        {"name":"values","type":{"kind":"list","element":{"kind":"f32"}}},
+        {"name":"double","type":{"kind":"f64"}},
+        {"name":"result","type":{"kind":"result","ok":{"kind":"u32"},"error":{"kind":"string"}}}
+    ]}),BTreeMap::new()).unwrap();
+    let value=json!({"small":u32::MAX,"signed":i32::MIN,"wide":u64::MAX.to_string(),
+        "integer":{"Int":"123456789012345678901234567890"},
+        "values":[{"F32Bits":0x80000000u32},{"F32Bits":1},{"F32Bits":0x7fa12345u32},{"F32Bits":0xffc54321u32}],
+        "double":{"F64Bits":"18444492273895866369"},"result":{"Ok":u32::MAX}});
+    let dir=std::env::temp_dir().join(format!("ink-exact-json-capture-{}",std::process::id()));std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("value-wire.mjs"),ink_abi::VALUE_WIRE_JS_SOURCE).unwrap();
+    std::fs::write(dir.join("schema.json"),serde_json::to_vec(&schema.descriptor()).unwrap()).unwrap();
+    std::fs::write(dir.join("value.json"),serde_json::to_vec(&value).unwrap()).unwrap();
+    std::fs::write(dir.join("expected.bin"),schema.encode(&value,Limits::default()).unwrap()).unwrap();
+    std::fs::write(dir.join("run.mjs"),include_str!("fixtures/exact-json-capture.mjs")).unwrap();
+    let output=std::process::Command::new("node").arg(dir.join("run.mjs")).output().unwrap();std::fs::remove_dir_all(dir).unwrap();
+    assert!(output.status.success(),"{}",String::from_utf8_lossy(&output.stderr));
+}
+
+#[test]
 fn javascript_logical_validation_preserves_scalar_structure_and_resource_bounds() {
     let dir = std::env::temp_dir().join(format!("ink-logical-values-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();

@@ -134,6 +134,15 @@ consumes trusted compiler metadata. Keep transport, codec checking and mathemati
 rewrite authority separate. See the distribution's `docs/json-and-portable-values.md`
 and run `cargo test --locked`, including cross-language adversarial fixtures.
 
+`ValueCodec.captureExactJSON(value, limits)` is an explicit boundary for JSON
+readers that preserve integer tokens as BigInt. It applies the descriptor's
+existing scalar meaning, retains wide integers and exceptional float bits,
+returns finite floats through public numeric carriers, and detaches composite
+inputs. Ordinary `capture` keeps its strict public input API. Both paths retain
+the existing node, depth and byte limits. See the independent Rust wire comparison
+and rejection controls in `tests/fixtures/exact-json-capture.mjs`.
+
+
 `createCompiledValueCodec(descriptor, read)` is for trusted emitted materialisers.
 Its portable and compact decoders run the complete generic validator before
 invoking the literal typed reader synchronously. The reader constructs owned
