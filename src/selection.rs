@@ -140,6 +140,8 @@ pub fn decide(options: &Value, context: &Value, eligible: &[String]) -> Result<V
     {
         let features = &context["features"];
         let comparable = model["boundary"] == context["boundary"]
+            && context["required_domains"].as_array().is_none_or(|names|names.iter().all(|name|
+                name.as_str().is_some_and(|name|model["domains"].get(name).is_some())))
             && object(&model["domains"])?.iter().all(|(n, r)| {
                 features[n].as_f64().is_some_and(|v| {
                     v.is_finite() && v >= r[0].as_f64().unwrap() && v <= r[1].as_f64().unwrap()
@@ -276,6 +278,9 @@ pub fn request(v: &Value) -> Result<Value, String> {
     if v["operation"] == "adaptive-state" {
         let request = serde_json::from_value(v["request"].clone()).map_err(|e| e.to_string())?;
         return serde_json::to_value(crate::adaptive::decide(&request)?).map_err(|e| e.to_string());
+    }
+    if v["operation"] == "pipeline-context" {
+        return crate::pipeline_context::context(&v["request"]);
     }
     if v["operation"] == "features" {
         return features(&v["workload"]);

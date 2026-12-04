@@ -308,3 +308,6 @@ mod scalar_wire_fuzz {
     }
 }
 
+
+/// Shared complete-pipeline measurement contexts.
+pub mod pipeline_context;

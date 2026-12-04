@@ -56,6 +56,20 @@ An alternative needs more than 10% predicted savings. Hosts perform no probe run
 Runtime owns device failure, resource limits and CPU fallback; it supplies the
 eligible candidates. This package grants no mathematical admission authority.
 
+`pipeline_context::context` (browser request `operation:"pipeline-context"`)
+returns the shared `scope`, `boundary`, `features` and `required_domains` for a
+complete captured packed pipeline. The compact `ink-complete-pipeline-v1` hash
+binds code identities, port types and proportional list shapes, stage wiring and
+dispatch counts, selected outputs, simultaneous feedback and ordinary/prepared
+lifetime. The common size scale and iteration horizon remain bounded model
+features. Names normalize to UTF-16 code units on both hosts. Scalar shapes and
+unobservable intermediate sizes stay exact. Missing implementation identities
+produce no usable scope; unknown output capacity is omitted, never priced as zero.
+Every required feature must have an observed model domain before selection.
+Historical scalar-call and resident-lifecycle scopes retain separate contracts.
+This metadata does not establish comparable cold/warm setup costs, compiler
+correctness, profitability, or an optimal placement.
+
 Schema-3 cost profiles require `support` on every backend model. It contains
 the domain feature names, affine `equalities` and convex `inequalities`. A row
 contains canonical integer strings `[constant, coefficient, ...]`; its expression

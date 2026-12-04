@@ -5,8 +5,9 @@ async function engine(){
  return instance;
 }
 export async function selectionRequest(request){
- const e=await engine(), bytes=new TextEncoder().encode(JSON.stringify(request));
+ const bytes=new TextEncoder().encode(JSON.stringify(request));
  if(bytes.length>4000000)throw Error('selection request byte budget');
+ const e=await engine();
  const ptr=e.ink_selection_alloc(bytes.length);if(!ptr)throw Error('selection allocation failed');let result;
  try{new Uint8Array(e.memory.buffer,ptr,bytes.length).set(bytes);result=e.ink_selection(ptr,bytes.length);}finally{e.ink_selection_free(ptr,bytes.length);}
  const out=Number(result&4294967295n),len=Number(result>>32n);let value;
