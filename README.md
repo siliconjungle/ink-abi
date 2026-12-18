@@ -87,6 +87,15 @@ Run `cargo test --locked` with Node available. To rebuild browser decisions, ins
 source fingerprint travel together; CI checks the fingerprint, tests that artifact,
 then rebuilds and repeats conformance. A compiler upgrade may change Wasm bytes.
 
+The rebuild uses the configured Cargo target directory and replaces local
+checkout, dependency and target prefixes with stable labels. It sets the
+compiler flags for this artifact independently of caller rustflags. Before
+replacing the file it checks the import list, exported API and build paths.
+Rust linkers may also expose the `__data_end` and `__heap_base` globals.
+Two independent macOS ARM64 builds with Rust 1.90.0, including different
+dependency caches, produced the same 715,263 bytes. Use the checked-in
+module for distribution and verify its digest when pinning a release.
+
 ## License
 
 Project code and documentation are [MIT licensed](LICENSE). Third-party dependencies,
