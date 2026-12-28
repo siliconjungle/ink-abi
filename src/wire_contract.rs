@@ -24,7 +24,12 @@ fn reachable(root: &Value, named: &BTreeMap<String, Value>) -> BTreeMap<String, 
                 visit(inner, named, found);
             }
         }
-        for field in object.get("fields").and_then(Value::as_array).into_iter().flatten() {
+        for field in object
+            .get("fields")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
             if let Some(inner) = field.get("type") {
                 visit(inner, named, found);
             }
@@ -39,10 +44,62 @@ fn reachable(root: &Value, named: &BTreeMap<String, Value>) -> BTreeMap<String, 
 }
 /// Build portable signatures from a serialized checked source program. Generic
 /// descriptors are shared across all backends; temporary owners stay internal.
+/// Build the wire side of an ABI from the same complete logical signatures
+/// used by a lowering. A signature has a name, params (name/type pairs) and
+/// a result. These are declared types, before any input projection or
+/// private carrier conversion. Every schema still goes through Schema::new.
+pub fn described_contract(
+    functions: &[Value],
+    named: &BTreeMap<String, Value>,
+) -> Result<Value, String> {
+    let mut signatures = serde_json::Map::new();
+    for function in functions {
+        let name = function["name"].as_str().ok_or("wire function name")?;
+        let fields = function["params"].as_array().ok_or("wire parameters")?;
+        let result = function.get("result").ok_or("wire result")?;
+        signatures.insert(
+            name.into(),
+            signature(fields.clone(), result.clone(), named),
+        );
+    }
+    Ok(contract(signatures))
+}
+
+fn signature(fields: Vec<Value>, result: Value, named: &BTreeMap<String, Value>) -> Value {
+    let schema = |root: Value| {
+        let records = reachable(&root, named);
+        Schema::new(root, records)
+    };
+    let mut arguments = json!({"kind":"record","name":"arguments"});
+    arguments["fields"] = Value::Array(fields);
+    match (schema(arguments), schema(result)) {
+        (Ok(a), Ok(r)) => {
+            let mut value = json!({});
+            value["arguments"] = a.descriptor();
+            value["result"] = r.descriptor();
+            value
+        }
+        (a, r) => json!({"unsupported":a.err().or_else(||r.err()).unwrap()}),
+    }
+}
+
+fn contract(signatures: serde_json::Map<String, Value>) -> Value {
+    let mut value = json!({"format":FORMAT});
+    value["functions"] = Value::Object(signatures);
+    value
+}
+
 pub fn source_contract<P: serde::Serialize>(program: &P) -> Result<Value, String> {
     let p = serde_json::to_value(program).map_err(|e| e.to_string())?;
     let describe = |t: &Value| {
-        crate::describe_json(t, &p["records"], &p["enums"], &p["ids"], &mut BTreeSet::new(), 0)
+        crate::describe_json(
+            t,
+            &p["records"],
+            &p["enums"],
+            &p["ids"],
+            &mut BTreeSet::new(),
+            0,
+        )
     };
     let named = p["records"]
         .as_object()
@@ -50,10 +107,6 @@ pub fn source_contract<P: serde::Serialize>(program: &P) -> Result<Value, String
         .keys()
         .map(|n| Ok((n.clone(), describe(&json!({"Named":n}))?)))
         .collect::<Result<BTreeMap<_, _>, String>>()?;
-    let schema = |root: Value| {
-        let named = reachable(&root, &named);
-        Schema::new(root, named)
-    };
     let mut signatures = serde_json::Map::new();
     for f in p["functions"].as_array().ok_or("wire functions")? {
         let name = f["name"].as_str().ok_or("wire function name")?;
@@ -63,15 +116,12 @@ pub fn source_contract<P: serde::Serialize>(program: &P) -> Result<Value, String
             .iter()
             .map(|param| Ok(json!({"name":param[0],"type":describe(&param[1])?})))
             .collect::<Result<Vec<_>, String>>()?;
-        let args = schema(json!({"kind":"record","name":"arguments","fields":fields}));
-        let result = schema(describe(&f["result"])?);
-        let entry = match (args, result) {
-            (Ok(a), Ok(r)) => json!({"arguments":a.descriptor(),"result":r.descriptor()}),
-            (a, r) => json!({"unsupported":a.err().or_else(||r.err()).unwrap()}),
-        };
-        signatures.insert(name.into(), entry);
+        signatures.insert(
+            name.into(),
+            signature(fields, describe(&f["result"])?, &named),
+        );
     }
-    Ok(json!({"format":FORMAT,"functions":signatures}))
+    Ok(contract(signatures))
 }
 
 #[cfg(test)]
@@ -140,10 +190,52 @@ mod tests {
         ]));
         let contract = source_contract(&p).unwrap();
         assert_eq!(contract, whole_table_contract(&p).unwrap());
+        let describe =
+            |t: &Value| crate::describe(t, &p["records"], &p["enums"], &p["ids"]).unwrap();
+        let named = p["records"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(|name| (name.clone(), describe(&json!({"Named":name}))))
+            .collect();
+        let functions = p["functions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| {
+                let fields = f["params"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|param| json!({"name":param[0],"type":describe(&param[1])}))
+                    .collect::<Vec<_>>();
+                json!({"name":f["name"],"params":fields,"result":describe(&f["result"])})
+            })
+            .collect::<Vec<_>>();
+        let reused = described_contract(&functions, &named).unwrap();
+        assert_eq!(
+            serde_json::to_vec(&reused).unwrap(),
+            serde_json::to_vec(&contract).unwrap()
+        );
+        for function in &functions {
+            let name = function["name"].as_str().unwrap();
+            let entry = &reused["functions"][name];
+            if entry["unsupported"].is_null() {
+                for side in ["arguments", "result"] {
+                    let schema = Schema::from_descriptor(&entry[side]).unwrap();
+                    assert_eq!(schema.descriptor(), entry[side]);
+                }
+            }
+        }
         let functions = &contract["functions"];
         // A schema names only what it reaches, recursion included.
         let named = |f: &str, side: &str| {
-            functions[f][side]["named"].as_object().unwrap().keys().cloned().collect::<Vec<_>>()
+            functions[f][side]["named"]
+                .as_object()
+                .unwrap()
+                .keys()
+                .cloned()
+                .collect::<Vec<_>>()
         };
         assert!(named("scalar", "arguments").is_empty());
         assert_eq!(named("node", "arguments"), ["Node"]);

@@ -63,11 +63,25 @@ fn describe_json(
     let (kind, arg) = obj.iter().next().unwrap();
     let mut recur = |t: &Value| describe_json(t, records, enums, ids, seen, depth + 1);
     Ok(match kind.as_str() {
+        // Attach each completed child by move. Passing a child Value back
+        // through json! serializes its entire subtree again at every parent.
         "List" | "Option" => {
-            json!({"kind":if kind=="List"{"list"}else{"option"},"element":recur(arg)?})
+            let mut descriptor = json!({"kind":if kind=="List"{"list"}else{"option"}});
+            descriptor["element"] = recur(arg)?;
+            descriptor
         }
-        "Vector" => json!({"kind":"vector","element":recur(&arg[0])?,"size":arg[1]}),
-        "Result" => json!({"kind":"result","ok":recur(&arg[0])?,"error":recur(&arg[1])?}),
+        "Vector" => {
+            let mut descriptor = json!({"kind":"vector"});
+            descriptor["element"] = recur(&arg[0])?;
+            descriptor["size"] = arg[1].clone();
+            descriptor
+        }
+        "Result" => {
+            let mut descriptor = json!({"kind":"result"});
+            descriptor["ok"] = recur(&arg[0])?;
+            descriptor["error"] = recur(&arg[1])?;
+            descriptor
+        }
         "Buffer" | "Map" => json!({"kind":"temporary"}),
         "Named" => {
             let n = arg.as_str().ok_or("invalid nominal ABI type")?;
@@ -83,12 +97,17 @@ fn describe_json(
             } else if !seen.insert(n.into()) {
                 json!({"kind":"ref","name":n})
             } else {
-                let fields=records.get(n).and_then(Value::as_array).ok_or("unknown ABI record")?.iter().map(|f| {
-                    let name=f[0].as_str().ok_or("invalid ABI field")?;
-                    Ok(json!({"name":name,"type":describe_json(&f[1],records,enums,ids,seen,depth+1)?}))
-                }).collect::<Result<Vec<Value>,String>>()?;
+                let fields = records.get(n).and_then(Value::as_array)
+                    .ok_or("unknown ABI record")?.iter().map(|f| {
+                        let name = f[0].as_str().ok_or("invalid ABI field")?;
+                        let mut field = json!({"name":name});
+                        field["type"] = describe_json(&f[1], records, enums, ids, seen, depth + 1)?;
+                        Ok(field)
+                    }).collect::<Result<Vec<Value>, String>>()?;
                 seen.remove(n);
-                json!({"kind":"record","name":n,"fields":fields})
+                let mut descriptor = json!({"kind":"record","name":n});
+                descriptor["fields"] = Value::Array(fields);
+                descriptor
             }
         }
         _ => return Err(format!("unsupported ABI constructor {kind}")),

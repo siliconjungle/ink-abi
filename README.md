@@ -108,7 +108,10 @@ decodes and validates ordinary declared values with byte/node/depth budgets.
 Validated Rust views support borrowed field, sum, text and sequence access;
 forward sequence iteration is linear. `source_contract` in `wire_contract`
 derives the same signatures for every lowering from serialized checked types.
-Temporary owners are explicitly unsupported public wire values.
+A lowering that already has the full declared parameters, results and named
+record descriptions can use `described_contract`. Both paths validate the
+same argument and result schemas. Never pass narrowed input projections or
+a private storage layout. Temporary owners are unsupported public wire values.
 
 `json_value` preserves exact numeric tokens and rejects duplicate keys, malformed
 Unicode and invalid JSON. `JsonCodec` binds the ordinary JSON knowledge-library
