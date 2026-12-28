@@ -139,16 +139,27 @@ impl Schema {
             .into_iter()
             .filter(|(k, _)| used.contains(k))
             .collect::<BTreeMap<_, _>>();
+        // Serialize the checked children directly instead of turning the
+        // complete tree back into Value with json! before encoding it.
+        let mut envelope = Self::envelope(root, named);
         let identity = Sha256::digest(
-            serde_json::to_vec(&json!({"format":FORMAT,"root":root,"named":named}))
-                .map_err(|e| e.to_string())?,
+            serde_json::to_vec(&envelope).map_err(|e| e.to_string())?,
         )
         .into();
+        let root = envelope["root"].take();
+        let Value::Object(records) = envelope["named"].take() else { unreachable!() };
         Ok(Self {
             root,
-            named,
+            named: records.into_iter().collect(),
             identity,
         })
+    }
+    fn envelope(root: Value, named: BTreeMap<String, Value>) -> Value {
+        // Insert the keys in the original order for ordered JSON maps too.
+        let mut value = json!({"format": FORMAT, "root": null, "named": null});
+        value["root"] = root;
+        value["named"] = Value::Object(named.into_iter().collect());
+        value
     }
     pub fn root(&self) -> &Value {
         &self.root
@@ -157,10 +168,21 @@ impl Schema {
         &self.named
     }
     pub fn identity(&self) -> String {
-        self.identity.iter().map(|b| format!("{b:02x}")).collect()
+        use std::fmt::Write;
+        let mut text = String::with_capacity(2 * self.identity.len());
+        for byte in self.identity {
+            write!(&mut text, "{byte:02x}").unwrap();
+        }
+        text
     }
     pub fn descriptor(&self) -> Value {
-        json!({"format":FORMAT,"root":self.root,"named":self.named,"identity":self.identity()})
+        self.clone().into_descriptor()
+    }
+    pub(crate) fn into_descriptor(self) -> Value {
+        let identity = self.identity();
+        let mut value = Self::envelope(self.root, self.named);
+        value["identity"] = Value::String(identity);
+        value
     }
     pub fn from_descriptor(v: &Value) -> Result<Self, String> {
         if v["format"] != FORMAT || v.as_object().is_none_or(|o| o.len() != 4) {

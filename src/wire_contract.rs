@@ -75,8 +75,8 @@ fn signature(fields: Vec<Value>, result: Value, named: &BTreeMap<String, Value>)
     match (schema(arguments), schema(result)) {
         (Ok(a), Ok(r)) => {
             let mut value = json!({});
-            value["arguments"] = a.descriptor();
-            value["result"] = r.descriptor();
+            value["arguments"] = a.into_descriptor();
+            value["result"] = r.into_descriptor();
             value
         }
         (a, r) => json!({"unsupported":a.err().or_else(||r.err()).unwrap()}),
@@ -114,7 +114,11 @@ pub fn source_contract<P: serde::Serialize>(program: &P) -> Result<Value, String
             .as_array()
             .ok_or("wire parameters")?
             .iter()
-            .map(|param| Ok(json!({"name":param[0],"type":describe(&param[1])?})))
+            .map(|param| {
+                let mut field = json!({"name": param[0]});
+                field["type"] = describe(&param[1])?;
+                Ok(field)
+            })
             .collect::<Result<Vec<_>, String>>()?;
         signatures.insert(
             name.into(),
@@ -223,7 +227,21 @@ mod tests {
             if entry["unsupported"].is_null() {
                 for side in ["arguments", "result"] {
                     let schema = Schema::from_descriptor(&entry[side]).unwrap();
-                    assert_eq!(schema.descriptor(), entry[side]);
+                    // Pin the original data and byte order independently of
+                    // the optimized envelope, including recursive tables.
+                    let legacy = json!({
+                        "format": FORMAT, "root": schema.root(), "named": schema.named()
+                    });
+                    use sha2::{Digest, Sha256};
+                    let digest = Sha256::digest(serde_json::to_vec(&legacy).unwrap());
+                    let expected = json!({
+                        "format":FORMAT, "root":schema.root(), "named":schema.named(),
+                        "identity":format!("{digest:x}")
+                    });
+                    assert_eq!(schema.descriptor(), expected);
+                    assert_eq!(schema.into_descriptor(), expected);
+                    assert_eq!(serde_json::to_vec(&entry[side]).unwrap(),
+                               serde_json::to_vec(&expected).unwrap());
                 }
             }
         }
