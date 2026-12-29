@@ -50,8 +50,14 @@ pub struct Schema {
     named: BTreeMap<String, Value>,
     identity: [u8; 32],
 }
+pub(crate) const MAX_SCHEMA_NODES: usize = 100_000;
 impl Schema {
-    pub fn new(root: Value, named: BTreeMap<String, Value>) -> Result<Self, String> {
+    // Validate against the caller's table and remember exactly the named
+    // references reached by the same traversal. No independent graph walk.
+    fn checked_names(
+        root: &Value,
+        named: &BTreeMap<String, Value>,
+    ) -> Result<BTreeSet<String>, String> {
         fn check(
             t: &Value,
             named: &BTreeMap<String, Value>,
@@ -134,7 +140,46 @@ impl Schema {
             Ok(())
         }
         let mut used = BTreeSet::new();
-        check(&root, &named, &mut used, 0, &mut 100_000)?;
+        let mut budget = MAX_SCHEMA_NODES;
+        check(root, named, &mut used, 0, &mut budget)?;
+        Ok(used)
+    }
+
+    /// Check whether this source shape can use the binary codec. Does not
+    /// construct a schema, authenticate a descriptor or validate any value.
+    pub fn check_shape(root: &Value, named: &BTreeMap<String, Value>) -> Result<(), String> {
+        Self::checked_names(root, named).map(|_| ())
+    }
+
+    /// Contract builders already need the serialized descriptor. Keep
+    /// its checked tree in place and reuse the encoder across signatures.
+    pub(crate) fn describe_from_table(
+        root: Value,
+        named: &BTreeMap<String, Value>,
+        scratch: &mut Vec<u8>,
+    ) -> Result<Value, String> {
+        let used = Self::checked_names(&root, named)?;
+        let records = used
+            .into_iter()
+            .map(|name| {
+                let record = named[&name].clone();
+                (name, record)
+            })
+            .collect();
+        let mut envelope = Self::envelope(root, records);
+        let identity = Self::fingerprint(&envelope, scratch)?;
+        envelope["identity"] = Value::String(Self::hex(&identity));
+        Ok(envelope)
+    }
+
+    fn fingerprint(envelope: &Value, scratch: &mut Vec<u8>) -> Result<[u8; 32], String> {
+        scratch.clear();
+        serde_json::to_writer(&mut *scratch, envelope).map_err(|e| e.to_string())?;
+        Ok(Sha256::digest(scratch.as_slice()).into())
+    }
+
+    pub fn new(root: Value, named: BTreeMap<String, Value>) -> Result<Self, String> {
+        let used = Self::checked_names(&root, &named)?;
         let named = named
             .into_iter()
             .filter(|(k, _)| used.contains(k))
@@ -142,10 +187,7 @@ impl Schema {
         // Serialize the checked children directly instead of turning the
         // complete tree back into Value with json! before encoding it.
         let mut envelope = Self::envelope(root, named);
-        let identity = Sha256::digest(
-            serde_json::to_vec(&envelope).map_err(|e| e.to_string())?,
-        )
-        .into();
+        let identity = Self::fingerprint(&envelope, &mut Vec::with_capacity(128))?;
         let root = envelope["root"].take();
         let Value::Object(records) = envelope["named"].take() else { unreachable!() };
         Ok(Self {
@@ -167,13 +209,17 @@ impl Schema {
     pub fn named(&self) -> &BTreeMap<String, Value> {
         &self.named
     }
-    pub fn identity(&self) -> String {
-        use std::fmt::Write;
-        let mut text = String::with_capacity(2 * self.identity.len());
-        for byte in self.identity {
-            write!(&mut text, "{byte:02x}").unwrap();
+    fn hex(bytes: &[u8; 32]) -> String {
+        const DIGITS: &[u8; 16] = b"0123456789abcdef";
+        let mut text = String::with_capacity(2 * bytes.len());
+        for &byte in bytes {
+            text.push(DIGITS[(byte >> 4) as usize] as char);
+            text.push(DIGITS[(byte & 15) as usize] as char);
         }
         text
+    }
+    pub fn identity(&self) -> String {
+        Self::hex(&self.identity)
     }
     pub fn descriptor(&self) -> Value {
         self.clone().into_descriptor()

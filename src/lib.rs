@@ -6,6 +6,7 @@ pub const PACKED_JS_SOURCE: &str = include_str!("packed.mjs");
 pub const VALUE_ABI: &str = "ink-values-v1";
 pub const MAX_TYPE_DEPTH: usize = 32;
 pub mod float64;
+pub mod descriptor_size;
 
 /// Describe one type against a program's declarations. Every call serializes
 /// typed declarations afresh, so a caller describing many types of one

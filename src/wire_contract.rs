@@ -1,57 +1,16 @@
 use crate::value_wire::{Schema, FORMAT};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
-/// The named descriptors a schema rooted at `root` can reach. `Schema::new`
-/// keeps exactly the references its check visits, and that check follows a
-/// subset of these edges, so handing it this closure instead of every record
-/// in the program yields the same schema or the same error.
-fn reachable(root: &Value, named: &BTreeMap<String, Value>) -> BTreeMap<String, Value> {
-    fn visit<'a>(t: &'a Value, named: &'a BTreeMap<String, Value>, found: &mut BTreeSet<&'a str>) {
-        let Some(object) = t.as_object() else { return };
-        if object.get("kind").and_then(Value::as_str) == Some("ref") {
-            if let Some((name, target)) = object
-                .get("name")
-                .and_then(Value::as_str)
-                .and_then(|n| named.get_key_value(n))
-            {
-                if found.insert(name) {
-                    visit(target, named, found);
-                }
-            }
-        }
-        for key in ["element", "ok", "error"] {
-            if let Some(inner) = object.get(key) {
-                visit(inner, named, found);
-            }
-        }
-        for field in object
-            .get("fields")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-        {
-            if let Some(inner) = field.get("type") {
-                visit(inner, named, found);
-            }
-        }
-    }
-    let mut found = BTreeSet::new();
-    visit(root, named, &mut found);
-    found
-        .into_iter()
-        .map(|name| (name.to_owned(), named[name].clone()))
-        .collect()
-}
-/// Build portable signatures from a serialized checked source program. Generic
-/// descriptors are shared across all backends; temporary owners stay internal.
+
 /// Build the wire side of an ABI from the same complete logical signatures
 /// used by a lowering. A signature has a name, params (name/type pairs) and
 /// a result. These are declared types, before any input projection or
-/// private carrier conversion. Every schema still goes through Schema::new.
+/// private carrier conversion. Every schema is validated before its identity is computed.
 pub fn described_contract(
     functions: &[Value],
     named: &BTreeMap<String, Value>,
 ) -> Result<Value, String> {
+    let mut scratch = Vec::new();
     let mut signatures = serde_json::Map::new();
     for function in functions {
         let name = function["name"].as_str().ok_or("wire function name")?;
@@ -59,24 +18,26 @@ pub fn described_contract(
         let result = function.get("result").ok_or("wire result")?;
         signatures.insert(
             name.into(),
-            signature(fields.clone(), result.clone(), named),
+            signature(fields.clone(), result.clone(), named, &mut scratch),
         );
     }
     Ok(contract(signatures))
 }
 
-fn signature(fields: Vec<Value>, result: Value, named: &BTreeMap<String, Value>) -> Value {
-    let schema = |root: Value| {
-        let records = reachable(&root, named);
-        Schema::new(root, records)
-    };
+fn signature(
+    fields: Vec<Value>,
+    result: Value,
+    named: &BTreeMap<String, Value>,
+    scratch: &mut Vec<u8>,
+) -> Value {
+    let mut schema = |root| Schema::describe_from_table(root, named, scratch);
     let mut arguments = json!({"kind":"record","name":"arguments"});
     arguments["fields"] = Value::Array(fields);
     match (schema(arguments), schema(result)) {
         (Ok(a), Ok(r)) => {
             let mut value = json!({});
-            value["arguments"] = a.into_descriptor();
-            value["result"] = r.into_descriptor();
+            value["arguments"] = a;
+            value["result"] = r;
             value
         }
         (a, r) => json!({"unsupported":a.err().or_else(||r.err()).unwrap()}),
@@ -107,6 +68,7 @@ pub fn source_contract<P: serde::Serialize>(program: &P) -> Result<Value, String
         .keys()
         .map(|n| Ok((n.clone(), describe(&json!({"Named":n}))?)))
         .collect::<Result<BTreeMap<_, _>, String>>()?;
+    let mut scratch = Vec::new();
     let mut signatures = serde_json::Map::new();
     for f in p["functions"].as_array().ok_or("wire functions")? {
         let name = f["name"].as_str().ok_or("wire function name")?;
@@ -122,7 +84,7 @@ pub fn source_contract<P: serde::Serialize>(program: &P) -> Result<Value, String
             .collect::<Result<Vec<_>, String>>()?;
         signatures.insert(
             name.into(),
-            signature(fields, describe(&f["result"])?, &named),
+            signature(fields, describe(&f["result"])?, &named, &mut scratch),
         );
     }
     Ok(contract(signatures))
@@ -269,5 +231,33 @@ mod tests {
         ]));
         assert_eq!(source_contract(&p), whole_table_contract(&p));
         assert!(source_contract(&p).is_err());
+    }
+    #[test]
+    fn borrowed_shape_checks_and_descriptors_match_the_owned_path() {
+        let row = json!({"kind":"record","name":"Row","fields":[
+            {"name":"items","type":{"kind":"list","element":{"kind":"ref","name":"Row"}}}
+        ]});
+        let table = BTreeMap::from([
+            ("Row".into(), row.clone()),
+            ("Unrelated".into(), json!({"kind":"invalid"})),
+        ]);
+        let mut scratch = vec![0xff; 4096];
+        for root in [
+            row,
+            json!({"kind":"ref","name":"Row"}),
+            json!({"kind":"ref","name":"Unrelated"}),
+            json!({"kind":"ref","name":"Missing"}),
+            json!({"kind":"u32","extra":true}),
+            json!({"kind":"temporary"}),
+            json!({"kind":"bool"}),
+        ] {
+            let expected = Schema::new(root.clone(), table.clone());
+            assert_eq!(
+                Schema::check_shape(&root, &table),
+                expected.as_ref().map(|_| ()).map_err(Clone::clone)
+            );
+            let descriptor = Schema::describe_from_table(root, &table, &mut scratch);
+            assert_eq!(descriptor, expected.map(Schema::into_descriptor));
+        }
     }
 }

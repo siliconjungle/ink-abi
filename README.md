@@ -49,6 +49,22 @@ Every backend pins this repository. Generated hosts consume its exported sources
   bounds ignore shadowed host properties; capacity errors precede writes and
   destination tails stay untouched. This changes transport, not arithmetic.
 
+## Descriptor construction
+
+`Schema::check_shape` runs the same checks as `Schema::new` on borrowed
+descriptors when a caller only needs to know whether a binary codec is
+available. Construct a full schema to validate a value or obtain its identity.
+The signature builder collects reached names during validation and reuses
+an encoding buffer. The canonical descriptor, field order and hash stay the same.
+
+`descriptor_size::estimate` computes lower bounds on compact descriptor
+length in both UTF-8 bytes and UTF-16 code units. It counts each occurrence
+of a shared record without constructing copies of its subtree. Unknown
+shapes and cycles do not contribute a bound. For acyclic records it can also
+identify expansions that necessarily exceed the existing schema node limit.
+An estimate cannot establish validity, remove an exported type, or authorize
+a conversion. Backends apply their own file and engine limits.
+
 Saved prices are untrusted profitability evidence. They bind an exact target key,
 compiled scope, execution boundary and observed feature domain. Missing evidence,
 out-of-domain inputs or missing CPU estimates retain the compiled CPU baseline.
